@@ -3,13 +3,19 @@ from __future__ import annotations
 import logging
 from html import escape
 
-from telegram import Update
+from telegram import BotCommand, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
     ApplicationBuilder,
     CommandHandler,
     ContextTypes,
+)
+
+_BOT_COMMANDS: tuple[BotCommand, ...] = (
+    BotCommand("start", "Show welcome message and allowlist status"),
+    BotCommand("getcode", "Fetch the latest Netflix verification code"),
+    BotCommand("help", "Show available commands"),
 )
 
 from .config import Settings, load_settings
@@ -56,9 +62,11 @@ def build_application(settings: Settings | None = None) -> Application:
 
     async def post_init(app: Application) -> None:
         await browser.start()
+        await app.bot.set_my_commands(_BOT_COMMANDS)
         logger.info(
-            "Bot initialised; allowlist size=%d",
+            "Bot initialised; allowlist size=%d, commands=%d",
             len(settings.allowed_telegram_user_ids),
+            len(_BOT_COMMANDS),
         )
 
     async def post_shutdown(app: Application) -> None:
@@ -77,6 +85,7 @@ def build_application(settings: Settings | None = None) -> Application:
     app.bot_data["browser"] = browser
 
     app.add_handler(CommandHandler("start", _start))
+    app.add_handler(CommandHandler("help", _help))
     app.add_handler(CommandHandler("getcode", _getcode))
 
     return app
@@ -108,6 +117,14 @@ async def _start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+async def _help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    lines = ["Available commands:"]
+    lines.extend(f"/{cmd.command} — {cmd.description}" for cmd in _BOT_COMMANDS)
+    await update.message.reply_text("\n".join(lines))
 
 
 async def _getcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
