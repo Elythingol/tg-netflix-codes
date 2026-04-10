@@ -1,0 +1,12 @@
+services:
+  tg-netflix:
+    build: .
+    image: tg-netflix:latest
+    container_name: tg-netflix
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./credentials:/app/credentials:ro
+    stop_grace_period: 10s
+    init: true

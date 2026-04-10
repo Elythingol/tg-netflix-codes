@@ -1,0 +1,19 @@
+app = "tg-netflix-serhii"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  LOG_LEVEL = "INFO"
+  GMAIL_CLIENT_SECRET_PATH = "/app/credentials/client_secret.json"
+  GMAIL_TOKEN_PATH = "/app/credentials/token.json"
+
+[mounts]
+  source = "credentials"
+  destination = "/app/credentials"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+  cpus = 1

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets and credentials
+.env
+credentials/*
+!credentials/.gitkeep
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Tests
+.pytest_cache/
+
+# Local dumps (e.g. scripts/test_gmail.py)
+artifacts/
