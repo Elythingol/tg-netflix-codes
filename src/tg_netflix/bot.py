@@ -56,7 +56,10 @@ def build_application(settings: Settings | None = None) -> Application:
 
     async def post_init(app: Application) -> None:
         await browser.start()
-        logger.info("Bot initialised; allowlist size=%d", len(settings.allowed_telegram_usernames))
+        logger.info(
+            "Bot initialised; allowlist size=%d",
+            len(settings.allowed_telegram_user_ids),
+        )
 
     async def post_shutdown(app: Application) -> None:
         await browser.close()
