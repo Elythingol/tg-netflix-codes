@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     netflix_state_path: Path = Path("credentials/netflix_state.json")
     netflix_login_otp_wait_seconds: int = Field(default=60, ge=10, le=300)
 
+    admin_telegram_username: str | None = None
+
     log_level: str = "INFO"
 
     @field_validator("allowed_telegram_user_ids", mode="before")
@@ -41,8 +43,23 @@ class Settings(BaseSettings):
             )
         return value
 
+    @field_validator("admin_telegram_username", mode="before")
+    @classmethod
+    def _normalise_admin(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip().lstrip("@").lower()
+            return stripped or None
+        return value
+
     def is_allowed(self, username: str | None) -> bool:
         return username is not None and username.lower() in self.allowed_telegram_user_ids
+
+    def is_admin(self, username: str | None) -> bool:
+        return (
+            username is not None
+            and self.admin_telegram_username is not None
+            and username.lower() == self.admin_telegram_username
+        )
 
 
 def load_settings() -> Settings:

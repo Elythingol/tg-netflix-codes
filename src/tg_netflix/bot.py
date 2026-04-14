@@ -87,6 +87,9 @@ def build_application(settings: Settings | None = None) -> Application:
     app.add_handler(CommandHandler("start", _start))
     app.add_handler(CommandHandler("help", _help))
     app.add_handler(CommandHandler("getcode", _getcode))
+    # /test is deliberately absent from _BOT_COMMANDS (the "/" menu) so it
+    # does not show up for non-admin users. It still works when typed.
+    app.add_handler(CommandHandler("test", _test))
 
     return app
 
@@ -212,3 +215,92 @@ async def _getcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     await status.edit_text("Confirmed. Try your Netflix device again.")
+
+
+async def _test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Admin-only diagnostic: fetch latest Netflix email, follow the link,
+    report everything (URL, flow, outcome, exception detail) back to the
+    caller. Useful for sanity-checking when a real /getcode just says
+    'No code found.' — /test shows *why*.
+    """
+    if update.message is None or update.effective_user is None:
+        return
+
+    settings: Settings = context.bot_data["settings"]
+    username = update.effective_user.username
+    if not settings.is_admin(username):
+        await update.message.reply_text(_NOT_AUTHORIZED)
+        return
+
+    gmail: GmailClient = context.bot_data["gmail"]
+    browser: NetflixBrowser = context.bot_data["browser"]
+
+    status = await update.message.reply_text("Running /test diagnostic...")
+
+    def render(lines: list[str]) -> str:
+        # Telegram HTML; individual parts are pre-escaped where user data
+        # would appear so we can safely include URLs/exception messages.
+        return "\n".join(lines)
+
+    lines: list[str] = []
+
+    try:
+        email = await gmail.fetch_latest_netflix_email()
+    except NoEmailError as exc:
+        await status.edit_text(
+            render(["<b>Gmail:</b> no Netflix email in window.",
+                    f"<code>{escape(str(exc))}</code>"]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    except Exception as exc:
+        logger.exception("/test: gmail fetch failed")
+        await status.edit_text(
+            render(["<b>Gmail:</b> fetch crashed.",
+                    f"<code>{escape(type(exc).__name__)}: {escape(str(exc))}</code>"]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    lines.append(f"<b>Email subject:</b> {escape(email.subject or '(none)')}")
+
+    try:
+        link = extract_verify_link(email.html)
+    except NoLinkError as exc:
+        lines.append("<b>Parse:</b> no verify link in body.")
+        lines.append(f"<code>{escape(str(exc))}</code>")
+        await status.edit_text(render(lines), parse_mode=ParseMode.HTML)
+        return
+
+    lines.append(f"<b>Flow:</b> {escape(link.flow.value)}")
+    lines.append(f"<b>URL:</b> <code>{escape(link.url)}</code>")
+
+    try:
+        if link.flow is VerifyFlow.CODE:
+            await status.edit_text(
+                render(lines + ["<b>Status:</b> fetching code from link..."]),
+                parse_mode=ParseMode.HTML,
+            )
+            code = await browser.fetch_code(link.url)
+            lines.append(f"<b>Result:</b> code = <code>{escape(code)}</code>")
+        else:
+            await status.edit_text(
+                render(lines + ["<b>Status:</b> visiting confirm link..."]),
+                parse_mode=ParseMode.HTML,
+            )
+            await browser.visit_confirm(link.url)
+            lines.append("<b>Result:</b> confirm navigation completed.")
+    except Exception as exc:
+        logger.exception("/test: browser step failed")
+        lines.append(
+            f"<b>Result:</b> <code>{escape(type(exc).__name__)}: "
+            f"{escape(str(exc)) or '(no message)'}</code>"
+        )
+        cause = exc.__cause__
+        if cause is not None:
+            lines.append(
+                f"<b>Caused by:</b> <code>{escape(type(cause).__name__)}: "
+                f"{escape(str(cause)) or '(no message)'}</code>"
+            )
+
+    await status.edit_text(render(lines), parse_mode=ParseMode.HTML)
