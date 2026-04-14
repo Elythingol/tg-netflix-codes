@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from html import escape
 
-from telegram import BotCommand, Update
+from telegram import BotCommand, BotCommandScopeChat, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
@@ -16,6 +16,13 @@ _BOT_COMMANDS: tuple[BotCommand, ...] = (
     BotCommand("start", "Show welcome message and allowlist status"),
     BotCommand("getcode", "Fetch the latest Netflix verification code"),
     BotCommand("help", "Show available commands"),
+)
+
+# Admin sees everything in _BOT_COMMANDS plus the diagnostic /test entry,
+# registered per-chat via BotCommandScopeChat so non-admin users never
+# see it in their "/" menu.
+_ADMIN_BOT_COMMANDS: tuple[BotCommand, ...] = _BOT_COMMANDS + (
+    BotCommand("test", "Admin diagnostic: fetch + follow latest Netflix link"),
 )
 
 from .config import Settings, load_settings
@@ -101,6 +108,18 @@ async def _start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     settings: Settings = context.bot_data["settings"]
     username = update.effective_user.username
     allowed = settings.is_allowed(username)
+
+    # First time an admin hits /start, register the extended command list
+    # scoped to their chat so /test shows up in their "/" menu. Idempotent:
+    # Telegram just overwrites the per-chat scope each time.
+    if settings.is_admin(username) and update.effective_chat is not None:
+        try:
+            await context.bot.set_my_commands(
+                _ADMIN_BOT_COMMANDS,
+                scope=BotCommandScopeChat(chat_id=update.effective_chat.id),
+            )
+        except Exception:
+            logger.exception("Failed to set admin-scoped commands")
 
     if allowed:
         text = (
