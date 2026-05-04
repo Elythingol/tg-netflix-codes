@@ -20,13 +20,11 @@ class Settings(BaseSettings):
     gmail_client_secret_path: Path = Path("credentials/client_secret.json")
     gmail_token_path: Path = Path("credentials/token.json")
 
-    email_max_age_minutes: int = Field(default=15, ge=1, le=120)
+    email_max_age_minutes: int = Field(default=180, ge=1, le=720)
     browser_timeout_seconds: int = Field(default=30, ge=5, le=120)
 
     netflix_email: str | None = None
     netflix_password: SecretStr | None = None
-    netflix_state_path: Path = Path("credentials/netflix_state.json")
-    netflix_login_otp_wait_seconds: int = Field(default=60, ge=10, le=300)
 
     admin_telegram_username: str | None = None
 
@@ -76,7 +74,7 @@ class GmailSmokeSettings(BaseSettings):
     )
 
     gmail_token_path: Path = Path("credentials/token.json")
-    email_max_age_minutes: int = Field(default=15, ge=1, le=120)
+    email_max_age_minutes: int = Field(default=180, ge=1, le=720)
 
 
 def load_gmail_smoke_settings() -> GmailSmokeSettings:

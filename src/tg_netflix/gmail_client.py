@@ -13,19 +13,16 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-from .email_parser import extract_login_code
-from .errors import NoCodeError, NoEmailError
+from .email_parser import extract_login_code, extract_verify_link
+from .errors import NoCodeError, NoEmailError, NoLinkError
 
 logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 
-_NETFLIX_FROM_QUERY = (
-    "from:(info@account.netflix.com OR no-reply@account.netflix.com "
-    "OR info@members.netflix.com)"
-)
+_NETFLIX_FROM_QUERY = "from:netflix.com"
 
-_NETFLIX_QUERY = f"{_NETFLIX_FROM_QUERY} newer_than:1h"
+_NETFLIX_QUERY = f"{_NETFLIX_FROM_QUERY} newer_than:1d"
 
 # Ukrainian Netflix sign-in code email subject (title), e.g. "Netflix: код для входу".
 _LOGIN_CODE_UK_SUBJECT_MARK = "Netflix: код для входу"
@@ -56,9 +53,12 @@ class NetflixEmail:
 
 
 class GmailClient:
-    def __init__(self, token_path: Path, max_age_minutes: int) -> None:
+    def __init__(
+        self, token_path: Path, max_age_minutes: int, no_time_limit: bool = False
+    ) -> None:
         self._token_path = token_path
         self._max_age = timedelta(minutes=max_age_minutes)
+        self._no_time_limit = no_time_limit
         self._service: Any | None = None
 
     def _load_service(self) -> Any:
@@ -90,6 +90,152 @@ class GmailClient:
     async def fetch_latest_netflix_email(self) -> NetflixEmail:
         """Newest Netflix email within the age window (any subject)."""
         return await asyncio.to_thread(self._fetch_latest_netflix_email_sync)
+
+    async def poll_for_embedded_code(
+        self,
+        *,
+        not_before: datetime,
+        timeout_seconds: int,
+        poll_interval_seconds: float = 3.0,
+    ) -> str:
+        """Poll Gmail for any Netflix email arriving strictly after
+        ``not_before`` whose body parses to a 4-digit code via
+        ``extract_login_code``.
+
+        Used as a fallback when clicking a travel-verify link triggers
+        Netflix to email the code instead of (or in addition to) showing
+        it on the page. Subject-agnostic — accepts both "Netflix: код для
+        входу" and "Ваш тимчасовий код доступу" style mails.
+
+        Raises NoEmailError on timeout, NoCodeError if no embedded code
+        could be parsed.
+        """
+        deadline = datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds)
+        last_err: Exception | None = None
+        while datetime.now(timezone.utc) < deadline:
+            try:
+                email = await asyncio.to_thread(
+                    self._fetch_newest_netflix_email_after_sync, not_before
+                )
+            except NoEmailError as exc:
+                last_err = exc
+                await asyncio.sleep(poll_interval_seconds)
+                continue
+            try:
+                return extract_login_code(email.html)
+            except NoCodeError:
+                last_err = NoCodeError(
+                    f"Email {email.message_id} arrived but no code parseable"
+                )
+                await asyncio.sleep(poll_interval_seconds)
+                continue
+        raise NoEmailError(
+            f"No Netflix email with embedded code arrived within {timeout_seconds}s"
+        ) from last_err
+
+    def _fetch_newest_netflix_email_after_sync(
+        self, not_before: datetime
+    ) -> NetflixEmail:
+        service = self._load_service()
+        try:
+            listing = (
+                service.users()
+                .messages()
+                .list(userId="me", q=_NETFLIX_FROM_QUERY, maxResults=10)
+                .execute()
+            )
+        except HttpError as exc:
+            logger.exception("Gmail list failed")
+            raise NoEmailError("Gmail search failed") from exc
+        messages = listing.get("messages", [])
+        if not messages:
+            raise NoEmailError("No Netflix emails in mailbox")
+        for ref in messages:
+            try:
+                msg = (
+                    service.users()
+                    .messages()
+                    .get(userId="me", id=ref["id"], format="full")
+                    .execute()
+                )
+            except HttpError:
+                logger.exception("Gmail get failed for %s", ref["id"])
+                continue
+            internal_ms = int(msg.get("internalDate", 0))
+            received = datetime.fromtimestamp(internal_ms / 1000, tz=timezone.utc)
+            if received <= not_before:
+                # Newest-first listing: once we hit an old one, stop scanning.
+                break
+            payload = msg.get("payload", {})
+            html = _extract_html_body(payload)
+            if not html:
+                continue
+            return NetflixEmail(
+                message_id=msg["id"],
+                internal_date=received,
+                html=html,
+                snippet=msg.get("snippet", "") or "",
+            )
+        raise NoEmailError(
+            "No fresh Netflix email after cutoff"
+        )
+
+    async def fetch_latest_verifiable_netflix_email(self) -> NetflixEmail:
+        """Newest Netflix email (any age) that contains a verify link
+        (CODE or CONFIRM flow). Skips promos, renewals, and other
+        non-actionable Netflix mail. Diagnostic helper for /test.
+        """
+        return await asyncio.to_thread(
+            self._fetch_latest_verifiable_netflix_email_sync
+        )
+
+    def _fetch_latest_verifiable_netflix_email_sync(self) -> NetflixEmail:
+        service = self._load_service()
+        try:
+            listing = (
+                service.users()
+                .messages()
+                .list(userId="me", q=_NETFLIX_FROM_QUERY, maxResults=20)
+                .execute()
+            )
+        except HttpError as exc:
+            logger.exception("Gmail list failed")
+            raise NoEmailError("Gmail search failed") from exc
+
+        messages = listing.get("messages", [])
+        if not messages:
+            raise NoEmailError("No Netflix emails in mailbox")
+
+        for ref in messages:
+            try:
+                msg = (
+                    service.users()
+                    .messages()
+                    .get(userId="me", id=ref["id"], format="full")
+                    .execute()
+                )
+            except HttpError:
+                logger.exception("Gmail get failed for %s", ref["id"])
+                continue
+            payload = msg.get("payload", {})
+            html = _extract_html_body(payload)
+            if not html:
+                continue
+            try:
+                extract_verify_link(html)
+            except NoLinkError:
+                continue
+            internal_ms = int(msg.get("internalDate", 0))
+            received = datetime.fromtimestamp(internal_ms / 1000, tz=timezone.utc)
+            return NetflixEmail(
+                message_id=msg["id"],
+                internal_date=received,
+                html=html,
+                snippet=msg.get("snippet", "") or "",
+            )
+        raise NoEmailError(
+            "No Netflix email with a verify link in recent mailbox window"
+        )
 
     async def fetch_login_code(
         self,
@@ -201,7 +347,6 @@ class GmailClient:
         if not messages:
             raise NoEmailError("No recent Netflix emails")
 
-        cutoff = datetime.now(timezone.utc) - self._max_age
         for ref in messages:
             try:
                 msg = (
@@ -216,8 +361,10 @@ class GmailClient:
 
             internal_ms = int(msg.get("internalDate", 0))
             received = datetime.fromtimestamp(internal_ms / 1000, tz=timezone.utc)
-            if received < cutoff:
-                continue
+            if not self._no_time_limit:
+                cutoff = datetime.now(timezone.utc) - self._max_age
+                if received < cutoff:
+                    continue
 
             payload = msg.get("payload", {})
             html = _extract_html_body(payload)

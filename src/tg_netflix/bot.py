@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from html import escape
 
 from telegram import BotCommand, BotCommandScopeChat, Update
@@ -26,7 +27,7 @@ _ADMIN_BOT_COMMANDS: tuple[BotCommand, ...] = _BOT_COMMANDS + (
 )
 
 from .config import Settings, load_settings
-from .email_parser import VerifyFlow, extract_verify_link
+from .email_parser import VerifyFlow, extract_login_code, extract_verify_link
 from .errors import (
     CodeFetchError,
     NetflixAuthExpiredError,
@@ -42,7 +43,9 @@ logger = logging.getLogger(__name__)
 
 _NOT_AUTHORIZED = "Not authorized."
 _NO_CODE = "No code found."
+_CODE_TIMEOUT = "Timed out fetching code from Netflix. Try again."
 _CONFIRM_FAILED = "Could not confirm household/location."
+_CONFIRM_TIMEOUT = "Timed out confirming on Netflix. Try again."
 _LOGIN_FAILED = "Netflix login failed. Check credentials."
 _AUTH_EXPIRED = "Netflix session expired; automated relogin failed."
 
@@ -56,7 +59,6 @@ def build_application(settings: Settings | None = None) -> Application:
     )
     browser = NetflixBrowser(
         timeout_seconds=settings.browser_timeout_seconds,
-        state_path=settings.netflix_state_path,
         gmail=gmail,
         netflix_email=settings.netflix_email,
         netflix_password=(
@@ -64,7 +66,6 @@ def build_application(settings: Settings | None = None) -> Application:
             if settings.netflix_password is not None
             else None
         ),
-        otp_wait_seconds=settings.netflix_login_otp_wait_seconds,
     )
 
     async def post_init(app: Application) -> None:
@@ -173,6 +174,22 @@ async def _getcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await status.edit_text(_NO_CODE)
         return
 
+    # Sign-in code emails embed the 4-digit code directly in the body
+    # (Netflix's "enter this code on your TV" flow). When that's the case
+    # we can answer in <1s without spinning up Playwright at all. Only
+    # fall through to the verify-link/browser flow if no embedded code
+    # is present.
+    try:
+        embedded = extract_login_code(email.html)
+    except NoCodeError:
+        embedded = None
+    if embedded is not None:
+        safe = escape(embedded)
+        await status.edit_text(
+            f"Code: <code>{safe}</code>", parse_mode=ParseMode.HTML
+        )
+        return
+
     try:
         link = extract_verify_link(email.html)
     except NoLinkError:
@@ -195,7 +212,11 @@ async def _getcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.exception("Netflix session expired during fetch_code")
             await status.edit_text(_AUTH_EXPIRED)
             return
-        except (NoCodeError, CodeFetchError):
+        except CodeFetchError:
+            logger.exception("fetch_code timed out or browser failure")
+            await status.edit_text(_CODE_TIMEOUT)
+            return
+        except NoCodeError:
             await status.edit_text(_NO_CODE)
             return
         except Exception:
@@ -225,7 +246,11 @@ async def _getcode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Netflix session expired during visit_confirm")
         await status.edit_text(_AUTH_EXPIRED)
         return
-    except (NoCodeError, CodeFetchError):
+    except CodeFetchError:
+        logger.exception("visit_confirm timed out or browser failure")
+        await status.edit_text(_CONFIRM_TIMEOUT)
+        return
+    except NoCodeError:
         await status.edit_text(_CONFIRM_FAILED)
         return
     except Exception:
@@ -264,10 +289,10 @@ async def _test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lines: list[str] = []
 
     try:
-        email = await gmail.fetch_latest_netflix_email()
+        email = await gmail.fetch_latest_verifiable_netflix_email()
     except NoEmailError as exc:
         await status.edit_text(
-            render(["<b>Gmail:</b> no Netflix email in window.",
+            render(["<b>Gmail:</b> no Netflix email found at all.",
                     f"<code>{escape(str(exc))}</code>"]),
             parse_mode=ParseMode.HTML,
         )
@@ -281,7 +306,10 @@ async def _test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
-    lines.append(f"<b>Email subject:</b> {escape(email.subject or '(none)')}")
+    age = (datetime.now(timezone.utc) - email.internal_date).total_seconds() / 60
+    lines.append(f"<b>Email received:</b> {email.internal_date.isoformat()} "
+                 f"({age:.1f} min ago)")
+    lines.append(f"<b>Snippet:</b> {escape((email.snippet or '')[:120])}")
 
     try:
         link = extract_verify_link(email.html)

@@ -1,48 +1,73 @@
 # tg-netflix
 
-Telegram bot that fetches the latest Netflix verification code from a Gmail
-mailbox on demand. Send `/getcode` in a DM and the bot returns the current
-code, or `No code found.` if there is no recent Netflix email or the verify
-page cannot be parsed.
+Telegram bot that fetches Netflix verification codes from Gmail on demand.
+Send `/getcode` in a DM and get the code within seconds — or `No code found.`
+if nothing actionable is in the inbox.
 
-See [PLAN.md](PLAN.md) for the architecture and design rationale.
+## How it works
+
+```
+Telegram /getcode → Allowlist check → Gmail API search
+  → Parse verify link → Playwright headless browser → Reply with code
+```
 
 ## Requirements
 
-- Python 3.12
-- [`uv`](https://docs.astral.sh/uv/) for dependency management
-- A Google Cloud project with the Gmail API enabled and a **Desktop** OAuth
-  client credential
+- Python 3.12+
+- [uv](https://docs.astral.sh/uv/) for dependency management
 - A Telegram bot token from [@BotFather](https://t.me/BotFather)
+- A Google Cloud project with Gmail API enabled (see [GMAIL-SETUP.md](GMAIL-SETUP.md))
 
-## Setup (local / first run)
-
-> All Python tooling runs inside the project-local `.venv/` managed by `uv`.
-> Never `pip install` into the system interpreter.
+## Setup
 
 ```bash
-# 1. Install dependencies and Chromium
+# Install dependencies and browser
 uv sync
 uv run playwright install chromium
 
-# 2. Provide credentials and config
+# Configure
 cp .env.example .env
-# edit .env: set TELEGRAM_BOT_TOKEN and ALLOWED_TELEGRAM_USER_IDS
+# Edit .env — set TELEGRAM_BOT_TOKEN, ALLOWED_TELEGRAM_USER_IDS,
+# NETFLIX_EMAIL, and NETFLIX_PASSWORD
 
-# Place the Desktop OAuth client JSON here
-# (download from Google Cloud Console - APIs & Services - Credentials)
+# Place Gmail OAuth credentials (see GMAIL-SETUP.md for step-by-step)
 mv ~/Downloads/client_secret_*.json credentials/client_secret.json
+uv run python scripts/authorize_gmail.py   # one-time browser auth → writes token.json
 
-# 3. Mint a Gmail refresh token (opens a browser once)
-uv run python scripts/authorize_gmail.py
-# writes credentials/token.json
-
-# 4. Run the bot
+# Run
 uv run python -m tg_netflix
 ```
 
-Then DM your bot `/start` (it will show your user ID if you're not on the
-allowlist) and `/getcode`.
+## Configuration
+
+All config is via environment variables (loaded from `.env`):
+
+| Variable | Required | Default | Notes |
+|---|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | yes | — | From @BotFather |
+| `ALLOWED_TELEGRAM_USER_IDS` | yes | — | Comma-separated Telegram @usernames |
+| `NETFLIX_EMAIL` | yes | — | Netflix account email (for auto-login) |
+| `NETFLIX_PASSWORD` | yes | — | Netflix account password |
+| `GMAIL_CLIENT_SECRET_PATH` | no | `credentials/client_secret.json` | Google OAuth client JSON |
+| `GMAIL_TOKEN_PATH` | no | `credentials/token.json` | Persisted refresh token |
+| `EMAIL_MAX_AGE_MINUTES` | no | `180` | Ignore Netflix mail older than this |
+| `BROWSER_TIMEOUT_SECONDS` | no | `30` | Playwright timeout per request |
+| `LOG_LEVEL` | no | `INFO` | Python logging level |
+
+## Docker
+
+```bash
+docker compose up -d --build
+```
+
+The container manages its own Python environment and Playwright install.
+Mount `credentials/` and provide `.env`.
+
+## Commands
+
+- `/start` — shows whether you're authorized
+- `/getcode` — fetch the latest Netflix verification code
+- `/help` — list available commands
 
 ## Tests
 
@@ -50,45 +75,29 @@ allowlist) and `/getcode`.
 uv run pytest -q
 ```
 
-Unit tests cover the email parser against recorded Netflix HTML fixtures.
-The Gmail client and Playwright browser are validated manually via the
-smoke steps in `PLAN.md`.
+The test suite covers:
 
-## Deploying to a VPS (Docker)
+- **Email parser** (`test_email_parser.py`) — parses Netflix verification emails
+  from HTML fixtures, distinguishing CODE-flow (travel verify) from CONFIRM-flow
+  (household update) links. Rejects non-Netflix hosts, password-reset links
+  disguised with `nftoken`, and bare browse URLs. Also tests login-code
+  extraction from the `lrg-number` cell with a regex fallback.
 
-1. Copy the project (including `.env` and `credentials/token.json`) to the
-   VPS. `credentials/` and `.env` are gitignored, so use `scp` or `rsync`.
-2. `docker compose up -d --build`
-3. `docker compose logs -f` to tail output.
+- **Config** (`test_config.py`) — validates that required fields (`TELEGRAM_BOT_TOKEN`)
+  raise on missing values, `ALLOWED_TELEGRAM_USER_IDS` is split from CSV and
+  normalised (case-insensitive, `@`-prefix stripped, empties ignored),
+  `is_allowed()` / `is_admin()` helpers work correctly, path defaults resolve
+  to `credentials/`, numeric bounds are enforced, and `NETFLIX_PASSWORD` is
+  stored as `SecretStr`.
 
-The container builds its own isolated Python environment and Playwright
-Chromium install; the host venv is not used at runtime.
+## Security
 
-## Configuration
+- `credentials/` and `.env` are gitignored — never commit them.
+- Gmail scope is read-only (`gmail.readonly`).
+- Only allowlisted Telegram usernames can trigger `/getcode`.
 
-All configuration is via environment variables (loaded from `.env`):
+## Gmail setup
 
-| Variable                       | Required | Default                             | Notes |
-|--------------------------------|----------|-------------------------------------|-------|
-| `TELEGRAM_BOT_TOKEN`           | yes      | -                                   | From @BotFather |
-| `ALLOWED_TELEGRAM_USER_IDS`    | yes      | -                                   | Comma-separated Telegram @usernames (case-insensitive) |
-| `GMAIL_CLIENT_SECRET_PATH`     | no       | `credentials/client_secret.json`    | Path to Google OAuth client JSON |
-| `GMAIL_TOKEN_PATH`             | no       | `credentials/token.json`            | Path to persisted refresh token |
-| `EMAIL_MAX_AGE_MINUTES`        | no       | `15`                                | Ignore Netflix mail older than this |
-| `BROWSER_TIMEOUT_SECONDS`      | no       | `30`                                | Total Playwright budget per request |
-| `LOG_LEVEL`                    | no       | `INFO`                              | Python logging level |
-
-## Commands
-
-- `/start` - friendly ack; shows your Telegram user ID if you're not on the allowlist.
-- `/getcode` - fetches the latest Netflix verification code, or replies
-  `No code found.` on any failure.
-
-## Security notes
-
-- `credentials/` and `.env` are gitignored. Do not commit them.
-- The Gmail OAuth scope is read-only (`gmail.readonly`). The bot cannot
-  modify or delete mail.
-- Only Telegram @usernames in `ALLOWED_TELEGRAM_USER_IDS` can trigger
-  `/getcode`; everyone else gets `Not authorized.`. Users must have a
-  public Telegram username set.
+See [GMAIL-SETUP.md](GMAIL-SETUP.md) for the complete step-by-step guide to
+create a Google Cloud project, enable the Gmail API, and mint the OAuth
+refresh token.

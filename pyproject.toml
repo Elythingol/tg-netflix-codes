@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
 authors = [
-    { name = "elythingol", email = "454105503qwerty@gmail.com" }
+    { name = "elythingol" }
 ]
 requires-python = ">=3.12"
 dependencies = [
@@ -13,6 +13,7 @@ dependencies = [
     "google-auth-httplib2>=0.3.1",
     "google-auth-oauthlib>=1.3.1",
     "playwright>=1.58.0",
+    "playwright-stealth>=2.0.3",
     "pydantic>=2",
     "pydantic-settings>=2.13.1",
     "python-telegram-bot[rate-limiter]>=21",

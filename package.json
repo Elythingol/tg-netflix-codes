@@ -1,0 +1,11 @@
+{
+  "name": "tg-netflix",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ops shortcuts for the tg-netflix bot. The app itself is Python (see pyproject.toml).",
+  "scripts": {
+    "test": "uv run pytest -q",
+    "test-bot": "bash scripts/test_bot.sh",
+    "test-travel-verify": "uv run python scripts/test_travel_verify.py"
+  }
+}

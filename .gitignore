@@ -14,7 +14,8 @@ wheels/
 credentials/*
 !credentials/.gitkeep
 
-# OS / editor
+# AI / editor
+.claude/
 .DS_Store
 .idea/
 .vscode/
